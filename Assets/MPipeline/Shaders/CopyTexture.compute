@@ -1,0 +1,88 @@
+﻿// Each #kernel tells which function to compile; you can have many kernels
+#pragma kernel TexToBuffer RGBM
+#pragma kernel BufferToTex RGBM
+#pragma kernel TexToBuffer ARGB
+#pragma kernel BufferToTex ARGB
+#pragma kernel TexToBuffer NORM
+#pragma kernel CopyIES
+#pragma kernel BlendToArray
+#pragma kernel BlendToTex
+#include "CGINC/Texture.cginc"
+#include "UnityCG.cginc"
+    uint DownDim(uint2 uv, uint width)
+    {
+        return uv.y * width + uv.x;
+    }
+
+Texture2D<float4> _InputTex; SamplerState sampler_InputTex;
+RWTexture2DArray<float4> _OutputTex;
+RWStructuredBuffer<float4> _Buffer;
+uint _Width;
+uint _OffsetIndex;
+uint _Scale;
+[numthreads(8,8,1)]
+void TexToBuffer (uint2 id : SV_DispatchThreadID)
+{
+    uint index = DownDim(id, _Width);
+    #ifdef RGBM
+  //  _Buffer[index] = EncodeColor(_InputTex[id].xyz);
+    #endif
+    #ifdef ARGB
+    _Buffer[index] = _InputTex[id];
+    #endif
+    #ifdef NORM
+    float3 normal = UnpackNormal(_InputTex.SampleLevel(sampler_InputTex, id / (float)_Width, 0));
+    normal = normalize(normal);
+    _Buffer[index] = float4(normal.xy, 0, 0);
+    #endif
+}
+
+[numthreads(8,8,1)]
+void BufferToTex (uint2 id : SV_DispatchThreadID)
+{
+    uint index = DownDim(id / _Scale, _Width);
+    #ifdef RGBM
+   // _OutputTex[uint3(id, _OffsetIndex)] = float4(DecodeColor(_Buffer[index]), 1);
+    #endif
+    #ifdef ARGB
+   // _OutputTex[uint3(id, _OffsetIndex)] = Decode(_Buffer[index]);
+    #endif
+}
+RWTexture2DArray<float> _IESAtlas;
+Texture2D<float> _IESTex;
+uint _Count;
+[numthreads(64, 1, 1)]
+void CopyIES(uint id : SV_DISPATCHTHREADID)
+{
+    _IESAtlas[uint3(id, 0, _Count)] = _IESTex[uint2(id, 0)];
+}
+
+RWTexture2DArray<float4> _VirtualMainTex;
+RWTexture2DArray<float2> _VirtualBumpMap;
+RWTexture2DArray<float2> _VirtualSMO;
+RWTexture2D<float4> _CameraGBufferTexture0;//Diffuse
+RWTexture2D<float4> _CameraGBufferTexture1;//SMO
+RWTexture2D<float2> _CameraGBufferTexture2;//Normal
+[numthreads(8,8,1)]
+void BlendToArray(uint2 id : SV_DISPATCHTHREADID)
+{
+    float4 albedo_trans = _CameraGBufferTexture0[id];
+    float3 smo = _CameraGBufferTexture1[id];
+    float2 normal = _CameraGBufferTexture2[id];
+    uint3 idx = uint3(id, _Count);
+    _VirtualMainTex[idx] = float4(albedo_trans.xyz, smo.z);
+    _VirtualBumpMap[idx] = normal;
+    _VirtualSMO[idx] = smo.xy;
+}
+
+[numthreads(8, 8, 1)]
+void BlendToTex(uint2 id : SV_DISPATCHTHREADID)
+{
+    uint3 idx = uint3(id, _Count);
+    float4 albedo_occ = _VirtualMainTex[idx];
+    float2 normal = _VirtualBumpMap[idx];
+    float2 sm = _VirtualSMO[idx];
+    _CameraGBufferTexture0[id] = float4(albedo_occ.xyz, 1);
+    _CameraGBufferTexture2[id] = normal;
+    _CameraGBufferTexture1[id] = float4(sm, albedo_occ.w, 1);
+}
